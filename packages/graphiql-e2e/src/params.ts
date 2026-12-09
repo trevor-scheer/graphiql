@@ -9,6 +9,7 @@ export interface Params<SerializedValue = string> {
   defaultHeaders?: SerializedValue;
 
   confirmCloseTab?: 'true';
+  legacyFetcher?: 'true';
   onPrettifyQuery?: 'true';
   forcedTheme?: 'light' | 'dark' | 'system';
   defaultTheme?: Theme;

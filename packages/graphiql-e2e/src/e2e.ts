@@ -2,7 +2,7 @@
 
 import React, { ComponentProps } from 'react';
 import ReactDOM from 'react-dom/client';
-import { createTransport } from '@graphiql/toolkit';
+import { createGraphiQLFetcher, createTransport } from '@graphiql/toolkit';
 import type { TabsState } from '@graphiql/react';
 import { createClient } from 'graphql-ws';
 import { GraphiQL } from 'graphiql';
@@ -87,15 +87,17 @@ function isLocal(): boolean {
 // additional child elements.
 const root = ReactDOM.createRoot(document.getElementById('graphiql')!);
 
+const url = getSchemaUrl();
+const subscriptionClient = isLocal()
+  ? createClient({
+      url: `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/subscriptions`,
+    })
+  : undefined;
+
 const props: ComponentProps<typeof GraphiQL> = {
-  transport: createTransport({
-    url: getSchemaUrl(),
-    subscriptionClient: isLocal()
-      ? createClient({
-          url: `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/subscriptions`,
-        })
-      : undefined,
-  }),
+  ...(isLocal() && parameters.legacyFetcher === 'true'
+    ? { fetcher: createGraphiQLFetcher({ url, wsClient: subscriptionClient }) }
+    : { transport: createTransport({ url, subscriptionClient }) }),
 
   initialQuery: parameters.query,
   initialVariables: parameters.variables,

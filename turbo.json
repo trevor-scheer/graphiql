@@ -32,6 +32,7 @@
     },
     "dev": {
       "dependsOn": ["^build"],
+      "passThroughEnv": ["GRAPHIQL_E2E_PORT"],
       "persistent": true,
       "interruptible": true,
       "cache": false

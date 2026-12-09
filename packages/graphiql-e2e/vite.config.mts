@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
     );
   }
 
+  const serverPort = process.env.GRAPHIQL_E2E_PORT || 8080;
   const aliases: Alias[] = [
     {
       find: /^graphiql\/style\.css$/,
@@ -70,10 +71,10 @@ export default defineConfig(({ mode }) => {
     server: {
       open: false,
       proxy: {
-        '/graphql': 'http://localhost:8080',
-        '/resources': 'http://localhost:8080',
+        '/graphql': `http://localhost:${serverPort}`,
+        '/resources': `http://localhost:${serverPort}`,
         '/subscriptions': {
-          target: 'ws://localhost:8080',
+          target: `ws://localhost:${serverPort}`,
           ws: true,
         },
       },

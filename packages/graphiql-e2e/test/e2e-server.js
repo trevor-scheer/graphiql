@@ -79,7 +79,12 @@ if (target === 'built') {
 // messy but it allows close
 const server = createServer(app);
 
-server.listen(process.env.PORT || 3100, function () {
+const serverPort =
+  (target === 'source' && process.env.GRAPHIQL_E2E_PORT) ||
+  process.env.PORT ||
+  3100;
+
+server.listen(serverPort, function () {
   const { port } = this.address();
 
   console.log(`Started on http://localhost:${port}`);
