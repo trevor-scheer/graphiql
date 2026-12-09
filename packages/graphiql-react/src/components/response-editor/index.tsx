@@ -4,7 +4,7 @@ import { createRoot, Root } from 'react-dom/client';
 import { useGraphiQL, useGraphiQLActions } from '../provider';
 import { ImagePreview } from '../image-preview';
 import { ResponseHeader } from './response-header';
-import { ResponseStreamView } from './response-stream-view';
+import { ResponseJsonView } from './response-json-view';
 import { ResponseTableView } from './response-table-view';
 import { Spinner } from '../spinner';
 import {
@@ -75,20 +75,16 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
     sequence: number;
   }>();
   const ref = useRef<HTMLDivElement>(null!);
-  const hasStream = Boolean(responseStream);
-  const view = responseView === 'stream' && !hasStream ? 'json' : responseView;
+  const isJson = responseView === 'json';
   const selectedStreamEntry =
-    responseStream?.entries.find(
-      entry =>
-        selection?.runId === responseStream.runId &&
-        selection.sequence === entry.sequence,
-    ) ?? responseStream?.entries.at(-1);
+    isJson && selection && responseStream?.runId === selection.runId
+      ? responseStream.entries.find(
+          entry => entry.sequence === selection.sequence,
+        )
+      : undefined;
 
   async function handleCopy() {
-    const value =
-      view === 'stream'
-        ? selectedStreamEntry?.json
-        : responseEditor?.getValue();
+    const value = selectedStreamEntry?.json ?? responseEditor?.getValue();
     if (value) {
       await navigator.clipboard.writeText(value);
     }
@@ -194,7 +190,7 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
   const isFetcherPath = !transport;
   const showUpgradeBanner = isFetcherPath && !transportUpgradeBannerDismissed;
   const showHeader =
-    !isFetcherPath || showUpgradeBanner || hasStream || view === 'table';
+    !isFetcherPath || showUpgradeBanner || responseStream || !isJson;
 
   return (
     <div {...props} className={clsx('graphiql-response-pane', props.className)}>
@@ -217,39 +213,39 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
                 }
               : undefined
           }
-          view={view}
-          hasStream={hasStream}
+          view={responseView}
           onViewChange={setResponseView}
-          onCopy={
-            view !== 'stream' || selectedStreamEntry ? handleCopy : undefined
-          }
+          onCopy={handleCopy}
         />
       )}
       <div className="graphiql-response-body">
         {isFetching && (
           <Spinner className="graphiql-response-spinner-overlay" />
         )}
-        <section
-          ref={ref}
-          aria-label="Result Window"
-          aria-live="polite"
-          aria-atomic="true"
-          tabIndex={0}
-          onKeyDown={onEditorContainerKeyDown}
-          className="result-window"
-          hidden={view !== 'json'}
-        />
-        {view === 'table' && <ResponseTableView data={lastResponse?.body} />}
-        {view === 'stream' && responseStream && (
-          <ResponseStreamView
-            key={responseStream.runId}
-            stream={responseStream}
-            selectedEntry={selectedStreamEntry}
-            onSelect={sequence =>
-              setSelection({ runId: responseStream.runId, sequence })
-            }
+        <ResponseJsonView
+          hidden={!isJson}
+          stream={isJson ? responseStream : undefined}
+          selectedEntry={selectedStreamEntry}
+          onSelect={sequence =>
+            setSelection(
+              responseStream && sequence !== undefined
+                ? { runId: responseStream.runId, sequence }
+                : undefined,
+            )
+          }
+        >
+          <section
+            ref={ref}
+            aria-label="Result Window"
+            aria-live="polite"
+            aria-atomic="true"
+            tabIndex={0}
+            onKeyDown={onEditorContainerKeyDown}
+            className="result-window"
+            hidden={Boolean(selectedStreamEntry)}
           />
-        )}
+        </ResponseJsonView>
+        {!isJson && <ResponseTableView data={lastResponse?.body} />}
       </div>
     </div>
   );

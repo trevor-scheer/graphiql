@@ -445,7 +445,8 @@ describe('response streams', () => {
     await store.getState().actions.run();
 
     const { responseStreamsByTab, tabs } = store.getState();
-    const { entries, dropped } = responseStreamsByTab.get(tabs[0]!.id)!;
+    const { entries, dropped, kind } = responseStreamsByTab.get(tabs[0]!.id)!;
+    expect(kind).toBe('incremental');
     expect(dropped).toBe(0);
     expect(entries.map(entry => entry.sequence)).toEqual([1, 2, 3]);
     expect(entries.map(entry => entry.hasErrors)).toEqual([false, false, true]);
@@ -513,6 +514,7 @@ describe('response streams', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
     expect(store.getState().subscription).toBeNull();
     const retained = store.getState().responseStreamsByTab.get(firstTab)!;
+    expect(retained.kind).toBe('subscription');
     expect(retained.entries.map(entry => JSON.parse(entry.json))).toEqual([
       { data: { tick: 'first' } },
       { data: { tick: 'second' } },

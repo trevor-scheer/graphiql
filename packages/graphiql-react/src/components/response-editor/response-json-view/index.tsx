@@ -1,20 +1,24 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import type { ResponseStreamTimeline } from '../../../stores/execution';
 import './index.css';
 
 type ResponseStreamEntry = ResponseStreamTimeline['entries'][number];
 
-type ResponseStreamViewProps = {
-  stream: ResponseStreamTimeline;
+type ResponseJsonViewProps = {
+  hidden: boolean;
+  stream: ResponseStreamTimeline | undefined;
   selectedEntry: ResponseStreamEntry | undefined;
-  onSelect: (sequence: number) => void;
+  onSelect: (sequence?: number) => void;
+  children: ReactNode;
 };
 
-export function ResponseStreamView({
+export function ResponseJsonView({
+  hidden,
   stream,
   selectedEntry,
   onSelect,
-}: ResponseStreamViewProps) {
+  children,
+}: ResponseJsonViewProps) {
   const name = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLLabelElement>(null);
@@ -30,36 +34,49 @@ export function ResponseStreamView({
     if (list && selected) {
       const top = selected.offsetTop;
       const bottom = top + selected.offsetHeight;
+      const defaultRowHeight = list.firstElementChild?.clientHeight ?? 0;
       list.scrollTop = Math.min(
-        top,
+        top - defaultRowHeight,
         Math.max(list.scrollTop, bottom - list.clientHeight),
       );
     }
   }, [selectedEntry]);
 
   return (
-    <div className="graphiql-response-stream">
-      {stream.error && (
+    <div className="graphiql-response-json" hidden={hidden}>
+      {stream?.error && (
         <p className="graphiql-response-stream-error" role="alert">
           Stream failed. {stream.error}
         </p>
       )}
-      {stream.dropped > 0 && (
+      {stream && stream.dropped > 0 && (
         <p className="graphiql-response-stream-dropped" role="status">
           {stream.dropped} {stream.dropped === 1 ? 'payload' : 'payloads'}{' '}
           omitted by the retention limit.
         </p>
       )}
-      {selectedEntry ? (
-        <div className="graphiql-response-stream-content">
+      <div className="graphiql-response-json-content">
+        {stream && (
           <div
             ref={listRef}
             className="graphiql-response-stream-list"
             role="radiogroup"
-            aria-label="Stream payloads"
+            aria-label="Response payloads"
           >
+            <label className="graphiql-response-stream-entry graphiql-response-stream-default">
+              <input
+                className="graphiql-response-stream-input"
+                type="radio"
+                name={name}
+                checked={selectedEntry === undefined}
+                onChange={() => onSelect()}
+              />
+              {stream.kind === 'subscription'
+                ? 'Latest event'
+                : 'Merged result'}
+            </label>
             {stream.entries.map(({ sequence, elapsedMs, hasErrors }) => {
-              const selected = selectedEntry.sequence === sequence;
+              const selected = selectedEntry?.sequence === sequence;
               const elapsed =
                 elapsedMs < 1000
                   ? `${Math.round(elapsedMs)} ms`
@@ -77,7 +94,6 @@ export function ResponseStreamView({
                     aria-label={`Payload ${sequence}, +${elapsed}${hasErrors ? ', errors' : ''}`}
                     checked={selected}
                     onChange={() => onSelect(sequence)}
-                    onClick={selected ? () => onSelect(sequence) : undefined}
                   />
                   <span>#{sequence}</span>
                   <span className="graphiql-response-stream-time">
@@ -92,6 +108,9 @@ export function ResponseStreamView({
               );
             })}
           </div>
+        )}
+        {children}
+        {selectedEntry && (
           <pre
             ref={jsonRef}
             className="graphiql-response-stream-json"
@@ -101,10 +120,8 @@ export function ResponseStreamView({
           >
             <code>{selectedEntry.json}</code>
           </pre>
-        </div>
-      ) : (
-        <p className="graphiql-response-stream-empty">No payloads retained.</p>
-      )}
+        )}
+      </div>
     </div>
   );
 }

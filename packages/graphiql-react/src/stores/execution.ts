@@ -34,11 +34,9 @@ import { STORAGE_KEY } from '../constants';
 import { resolveActiveOperation } from '../utility/active-operation';
 import type { SlicesWithActions, MonacoEditor } from '../types';
 
-type StoredResponseView = 'json' | 'table';
+export type ResponseView = 'json' | 'table';
 
-export type ResponseView = StoredResponseView | 'stream';
-
-const RESPONSE_VIEWS: readonly StoredResponseView[] = ['json', 'table'];
+const RESPONSE_VIEWS: readonly ResponseView[] = ['json', 'table'];
 const MAX_STREAM_ENTRIES = 100;
 const MAX_STREAM_BYTES = 1024 * 1024;
 
@@ -52,6 +50,7 @@ interface ResponseStreamEntry {
 
 export interface ResponseStreamTimeline {
   runId: number;
+  kind: 'incremental' | 'subscription';
   entries: readonly ResponseStreamEntry[];
   bytes: number;
   dropped: number;
@@ -96,10 +95,9 @@ function buildErrorResponse(
   };
 }
 
-export function isResponseView(value: unknown): value is StoredResponseView {
+export function isResponseView(value: unknown): value is ResponseView {
   return (
-    typeof value === 'string' &&
-    RESPONSE_VIEWS.includes(value as StoredResponseView)
+    typeof value === 'string' && RESPONSE_VIEWS.includes(value as ResponseView)
   );
 }
 
@@ -341,9 +339,7 @@ export const createExecutionSlice: CreateExecutionSlice =
       actions: {
         setResponseView(view: ResponseView) {
           const { storage } = get();
-          if (view !== 'stream') {
-            storage.set(STORAGE_KEY.responseView, view);
-          }
+          storage.set(STORAGE_KEY.responseView, view);
           set({ responseView: view });
         },
         dismissTransportUpgradeBanner() {
@@ -488,6 +484,8 @@ export const createExecutionSlice: CreateExecutionSlice =
             facts?.operations,
             selectedOperationName,
           );
+          const isSubscription =
+            executingOperation?.operation === 'subscription';
           set({
             isFetching: true,
             executingOperation,
@@ -551,12 +549,12 @@ export const createExecutionSlice: CreateExecutionSlice =
               if (
                 timeline ||
                 multipart ||
-                (isStreamingSource &&
-                  executingOperation?.operation === 'subscription')
+                (isStreamingSource && isSubscription)
               ) {
                 timeline = appendStreamPayloads(
                   timeline ?? {
                     runId: newQueryId,
+                    kind: isSubscription ? 'subscription' : 'incremental',
                     entries: [],
                     bytes: 0,
                     dropped: 0,

@@ -24,7 +24,7 @@ GRAPHIQL_E2E_PORT=18792 pnpm dev:graphiql
 
 ## Inspect incremental payloads
 
-Run this query and open **Stream** in the response pane.
+Run this query and open **JSON** in the response pane. Numbered payloads appear as they arrive.
 
 ```graphql
 query IncrementalDemo {
@@ -40,11 +40,11 @@ query IncrementalDemo {
 }
 ```
 
-Select the first payload to see the initial data and pending IDs. Later entries show subsequent items and the deferred field. Open **JSON** to see the merged result.
+Select the first payload to see the initial data and pending IDs. Later entries show subsequent items and the deferred field. Select **Merged result** to see the combined response.
 
 ## Inspect subscription events
 
-1. Run this subscription and open **Stream** after the first event arrives.
+1. Run this subscription and wait for the first event in **JSON**.
 
    ```graphql
    subscription SubscriptionDemo {
@@ -52,7 +52,7 @@ Select the first payload to see the initial data and pending IDs. Later entries 
    }
    ```
 
-2. Select the first event and wait for the third event. The first event stays selected.
-3. Stop the run, open another operation tab, and return to the subscription tab. Open **Stream** to inspect the retained events.
+2. Select the first numbered event and wait for the third event. The first event stays selected. Select **Latest event** to follow new arrivals.
+3. Stop the run, open another operation tab, and return to the subscription tab. Select a numbered event to inspect its JSON.
 
 To try the same operations with the legacy Fetcher, open the app with `?legacyFetcher=true` and dismiss the upgrade banner.

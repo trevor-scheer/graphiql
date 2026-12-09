@@ -1,4 +1,4 @@
-.graphiql-response-stream {
+.graphiql-response-json {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -7,11 +7,20 @@
   font-size: var(--font-size-body);
 }
 
-.graphiql-response-stream-content {
+.graphiql-response-json[hidden] {
+  display: none;
+}
+
+.graphiql-response-json-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.graphiql-response-json-content:has(.graphiql-response-stream-list) {
   display: grid;
   grid-template-columns: minmax(112px, 28%) minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
 }
 
 .graphiql-response-stream-list {
@@ -46,6 +55,15 @@
   background: oklch(var(--bg-overlay));
   color: oklch(var(--fg-strong));
   box-shadow: inset 2px 0 oklch(var(--selection-accent));
+}
+
+.graphiql-response-stream-default {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: oklch(var(--bg-elevated));
+  font-family: var(--font-family);
+  font-size: var(--font-size-body);
 }
 
 .graphiql-response-stream-entry:has(:focus-visible),
@@ -89,15 +107,10 @@
 }
 
 .graphiql-response-stream-error,
-.graphiql-response-stream-dropped,
-.graphiql-response-stream-empty {
+.graphiql-response-stream-dropped {
   margin: 0;
   padding: var(--px-8) var(--px-14);
   color: oklch(var(--fg-muted));
-}
-
-.graphiql-response-stream-error,
-.graphiql-response-stream-dropped {
   border-bottom: 1px solid oklch(var(--border-default));
   background: oklch(var(--bg-subtle));
 }
@@ -111,7 +124,7 @@
 }
 
 @container (max-width: 320px) {
-  .graphiql-response-stream-content {
+  .graphiql-response-json-content:has(.graphiql-response-stream-list) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: fit-content(min(112px, 35%)) minmax(0, 1fr);
   }

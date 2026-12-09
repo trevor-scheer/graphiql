@@ -30,8 +30,6 @@ export type ResponseHeaderProps = {
   };
   /** Currently active response view. */
   view: ResponseView;
-  /** Show the Stream option when there is a timeline to inspect. */
-  hasStream?: boolean;
   /** Called when the user selects a different view. */
   onViewChange: (view: ResponseView) => void;
   /** Called when the user clicks the copy button. Omit to hide the button. */
@@ -52,11 +50,6 @@ const VIEW_OPTIONS: { value: ResponseView; label: string }[] = [
   { value: 'json', label: 'JSON' },
   { value: 'table', label: 'Table' },
 ];
-const STREAM_VIEW_OPTIONS: typeof VIEW_OPTIONS = [
-  ...VIEW_OPTIONS,
-  { value: 'stream', label: 'Stream' },
-];
-
 export const ResponseHeader: FC<ResponseHeaderProps> = ({
   method,
   status,
@@ -65,7 +58,6 @@ export const ResponseHeader: FC<ResponseHeaderProps> = ({
   sizeBytes,
   upgradeNotice,
   view,
-  hasStream,
   onViewChange,
   onCopy,
 }) => {
@@ -142,7 +134,7 @@ export const ResponseHeader: FC<ResponseHeaderProps> = ({
         value={view}
         onChange={onViewChange}
         ariaLabel="Response view"
-        options={hasStream ? STREAM_VIEW_OPTIONS : VIEW_OPTIONS}
+        options={VIEW_OPTIONS}
       />
       {onCopy && (
         <ToolbarButton label="Copy response" onClick={onCopy}>
