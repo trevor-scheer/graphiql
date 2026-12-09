@@ -1,9 +1,10 @@
 import { formatError } from '@graphiql/toolkit';
-import { ComponentType, FC, useEffect, useRef } from 'react';
+import { ComponentType, FC, useEffect, useRef, useState } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { useGraphiQL, useGraphiQLActions } from '../provider';
 import { ImagePreview } from '../image-preview';
 import { ResponseHeader } from './response-header';
+import { ResponseStreamView } from './response-stream-view';
 import { ResponseTableView } from './response-table-view';
 import { Spinner } from '../spinner';
 import {
@@ -18,7 +19,6 @@ import { KEY_BINDINGS, URI_NAME } from '../../constants';
 import type { EditorProps } from '../../types';
 import type * as monaco from 'monaco-editor';
 import { useMonaco } from '../../stores';
-import type { ResponseView } from '../../stores';
 
 type ResponseTooltipType = ComponentType<{
   /**
@@ -67,18 +67,33 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
       'transportUpgradeBannerDismissed',
     ),
   );
+  const responseStream = useGraphiQL(state =>
+    state.responseStreamsByTab.get(state.tabs[state.activeTabIndex]!.id),
+  );
+  const [selection, setSelection] = useState<{
+    runId: number;
+    sequence: number;
+  }>();
   const ref = useRef<HTMLDivElement>(null!);
+  const hasStream = Boolean(responseStream);
+  const view = responseView === 'stream' && !hasStream ? 'json' : responseView;
+  const selectedStreamEntry =
+    responseStream?.entries.find(
+      entry =>
+        selection?.runId === responseStream.runId &&
+        selection.sequence === entry.sequence,
+    ) ?? responseStream?.entries.at(-1);
 
   async function handleCopy() {
-    const value = responseEditor?.getValue();
+    const value =
+      view === 'stream'
+        ? selectedStreamEntry?.json
+        : responseEditor?.getValue();
     if (value) {
       await navigator.clipboard.writeText(value);
     }
   }
 
-  function handleViewChange(view: ResponseView) {
-    setResponseView(view);
-  }
   const monaco = useMonaco(state => state.monaco);
   useEffect(() => {
     if (fetchError) {
@@ -178,7 +193,8 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
 
   const isFetcherPath = !transport;
   const showUpgradeBanner = isFetcherPath && !transportUpgradeBannerDismissed;
-  const showHeader = !isFetcherPath || showUpgradeBanner;
+  const showHeader =
+    !isFetcherPath || showUpgradeBanner || hasStream || view === 'table';
 
   return (
     <div {...props} className={clsx('graphiql-response-pane', props.className)}>
@@ -201,9 +217,12 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
                 }
               : undefined
           }
-          view={responseView}
-          onViewChange={handleViewChange}
-          onCopy={handleCopy}
+          view={view}
+          hasStream={hasStream}
+          onViewChange={setResponseView}
+          onCopy={
+            view !== 'stream' || selectedStreamEntry ? handleCopy : undefined
+          }
         />
       )}
       <div className="graphiql-response-body">
@@ -218,10 +237,18 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
           tabIndex={0}
           onKeyDown={onEditorContainerKeyDown}
           className="result-window"
-          hidden={responseView !== 'json'}
+          hidden={view !== 'json'}
         />
-        {responseView === 'table' && (
-          <ResponseTableView data={lastResponse?.body} />
+        {view === 'table' && <ResponseTableView data={lastResponse?.body} />}
+        {view === 'stream' && responseStream && (
+          <ResponseStreamView
+            key={responseStream.runId}
+            stream={responseStream}
+            selectedEntry={selectedStreamEntry}
+            onSelect={sequence =>
+              setSelection({ runId: responseStream.runId, sequence })
+            }
+          />
         )}
       </div>
     </div>

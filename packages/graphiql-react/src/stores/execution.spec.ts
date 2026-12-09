@@ -412,6 +412,185 @@ it('preserves the request method on incremental response envelopes', async () =>
   });
 });
 
+describe('response streams', () => {
+  it('keeps each multipart payload and its errors as they originally arrived', async () => {
+    const initial = {
+      data: { letters: ['a'] },
+      pending: [{ id: '0', path: ['letters'], label: 'letters' }],
+      hasNext: true,
+    };
+    const patch = {
+      incremental: [{ id: '0', items: ['b'] }],
+      hasNext: true,
+    };
+    const final = {
+      completed: [{ id: '0', errors: [{ message: 'An item failed' }] }],
+      hasNext: false,
+    };
+    const { store, responseEditor } = makeRunnableStore({
+      transport: {
+        url: '/graphql',
+        method: 'POST',
+        supportedMethods: ['POST'],
+        async *send() {
+          yield {
+            ok: true,
+            body: [initial, patch, final] as TransportResponse['body'],
+            timing: { totalMs: 5 },
+            size: {},
+          };
+        },
+      },
+    });
+    await store.getState().actions.run();
+
+    const { responseStreamsByTab, tabs } = store.getState();
+    const { entries, dropped } = responseStreamsByTab.get(tabs[0]!.id)!;
+    expect(dropped).toBe(0);
+    expect(entries.map(entry => entry.sequence)).toEqual([1, 2, 3]);
+    expect(entries.map(entry => entry.hasErrors)).toEqual([false, false, true]);
+    expect(entries.map(entry => JSON.parse(entry.json))).toEqual([
+      {
+        data: { letters: ['a'] },
+        pending: [{ id: '0', path: ['letters'], label: 'letters' }],
+        hasNext: true,
+      },
+      patch,
+      final,
+    ]);
+    expect(entries[0]!.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(entries[1]!.elapsedMs).toBe(entries[0]!.elapsedMs);
+    expect(JSON.parse(responseEditor.setValue.mock.lastCall![0])).toEqual({
+      data: { letters: ['a', 'b'] },
+      errors: [{ message: 'An item failed' }],
+    });
+  });
+
+  it('does not expose a stream for plain JSON from an async iterable', async () => {
+    const { store, responseEditor } = makeRunnableStore({
+      transport: {
+        url: '/graphql',
+        method: 'POST',
+        supportedMethods: ['POST'],
+        async *send() {
+          yield {
+            ok: true,
+            body: { data: { bar: 'one result' } },
+            timing: { totalMs: 5 },
+            size: {},
+          };
+        },
+      },
+    });
+    await store.getState().actions.run();
+
+    expect(store.getState().responseStreamsByTab.size).toBe(0);
+    expect(JSON.parse(responseEditor.setValue.mock.lastCall![0])).toEqual({
+      data: { bar: 'one result' },
+    });
+  });
+
+  it('keeps Observable events with their tabs and ignores emissions during Stop', async () => {
+    const late = { data: { tick: 'late' } };
+    const unsubscribe = vi.fn();
+    const { store, queryEditor } = makeRunnableStore({
+      fetcher() {
+        return {
+          subscribe(observer: { next: (data: unknown) => void }) {
+            observer.next({ data: { tick: 'first' } });
+            observer.next({ data: { tick: 'second' } });
+            unsubscribe.mockImplementation(() => observer.next(late));
+            return { unsubscribe };
+          },
+        };
+      },
+    });
+    const { actions, tabs } = store.getState();
+    const firstTab = tabs[0]!.id;
+    queryEditor.getValue.mockReturnValue('subscription Events { tick }');
+    await actions.run();
+    actions.addTab();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(store.getState().subscription).toBeNull();
+    const retained = store.getState().responseStreamsByTab.get(firstTab)!;
+    expect(retained.entries.map(entry => JSON.parse(entry.json))).toEqual([
+      { data: { tick: 'first' } },
+      { data: { tick: 'second' } },
+    ]);
+
+    await actions.run();
+    const secondTab = store.getState().tabs[1]!.id;
+    actions.changeTab(0);
+    expect(store.getState().responseStreamsByTab.get(firstTab)).toBe(retained);
+    expect(store.getState().responseStreamsByTab.has(secondTab)).toBe(true);
+    actions.closeTab(1);
+    expect(store.getState().responseStreamsByTab.has(secondTab)).toBe(false);
+
+    const running = actions.run();
+    expect(store.getState().responseStreamsByTab.has(firstTab)).toBe(false);
+    await running;
+    expect(
+      store.getState().responseStreamsByTab.get(firstTab)?.entries[0]?.sequence,
+    ).toBe(1);
+  });
+
+  it('preserves received payloads and surfaces a stream failure', async () => {
+    const { store, queryEditor, responseEditor } = makeRunnableStore({
+      async *fetcher() {
+        yield { data: { tick: 1 } };
+        throw new Error('Connection closed');
+      },
+    });
+    queryEditor.getValue.mockReturnValue('subscription Events { tick }');
+    await store.getState().actions.run();
+    const { responseStreamsByTab, tabs, subscription, lastResponse } =
+      store.getState();
+    const timeline = responseStreamsByTab.get(tabs[0]!.id);
+    expect(timeline?.entries).toHaveLength(1);
+    expect(timeline?.error).toBe('Connection closed');
+    expect(subscription).toBeNull();
+    expect(lastResponse?.ok).toBe(false);
+    expect(responseEditor.setValue.mock.lastCall![0]).toContain(
+      'Connection closed',
+    );
+  });
+
+  it('reports when the entry cap evicts older payloads', async () => {
+    const { store, queryEditor } = makeRunnableStore({
+      async *fetcher() {
+        for (let event = 1; event <= 103; event++) {
+          yield { data: { tick: event } };
+        }
+      },
+    });
+    queryEditor.getValue.mockReturnValue('subscription Events { tick }');
+    await store.getState().actions.run();
+    const { responseStreamsByTab, tabs } = store.getState();
+    const timeline = responseStreamsByTab.get(tabs[0]!.id)!;
+    expect(timeline.dropped).toBe(3);
+    expect(timeline.entries).toHaveLength(100);
+    expect(timeline.entries[0]!.sequence).toBe(4);
+    expect(timeline.entries.at(-1)!.sequence).toBe(103);
+  });
+
+  it('bounds retained UTF-8 bytes and skips an individually oversized payload', async () => {
+    const { store, queryEditor } = makeRunnableStore({
+      async *fetcher() {
+        for (const length of [150_000, 150_000, 300_000, 1]) {
+          yield { data: { tick: '🦉'.repeat(length) } };
+        }
+      },
+    });
+    queryEditor.getValue.mockReturnValue('subscription Events { tick }');
+    await store.getState().actions.run();
+    const { responseStreamsByTab, tabs } = store.getState();
+    const timeline = responseStreamsByTab.get(tabs[0]!.id)!;
+    expect(timeline.dropped).toBe(2);
+    expect(timeline.bytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(timeline.entries.map(entry => entry.sequence)).toEqual([2, 4]);
+  });
+});
+
 it('does not infer a response method from custom transport configuration', async () => {
   const transport: Transport = {
     url: '/graphql',

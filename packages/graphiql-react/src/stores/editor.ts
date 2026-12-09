@@ -26,8 +26,14 @@ import type { SlicesWithActions, MonacoEditor } from '../types';
 import { debounce, formatJSONC } from '../utility';
 import { STORAGE_KEY } from '../constants';
 import { monacoStore } from './monaco';
+import type { ResponseStreamTimeline } from './execution';
 
 export interface EditorSlice extends TabsState {
+  /**
+   * The latest streamed response for each tab. Kept only in memory.
+   */
+  responseStreamsByTab: ReadonlyMap<string, ResponseStreamTimeline>;
+
   /**
    * Unique ID of the GraphiQL instance, which will be suffixed to the URIs for operations,
    * variables, headers, and response editors.
@@ -499,25 +505,43 @@ export const createEditorSlice: CreateEditorSlice = initial => (set, get) => {
       });
     },
     closeTab(index) {
-      set(({ activeTabIndex, onTabChange, actions, tabs }) => {
-        if (activeTabIndex === index) {
-          actions.stop();
-        }
-        const updated = {
-          tabs: tabs.filter((_tab, i) => index !== i),
-          activeTabIndex:
-            index > activeTabIndex
-              ? activeTabIndex
-              : Math.max(activeTabIndex - 1, 0),
-        };
-        actions.storeTabs(updated);
-        const operationFacts = setEditorValues(
-          updated.tabs[updated.activeTabIndex]!,
-        );
-        responsesByTab.delete(tabs[index]!.id);
-        onTabChange?.(updated);
-        return { ...updated, ...operationFacts };
-      });
+      set(
+        ({
+          activeTabIndex,
+          onTabChange,
+          actions,
+          tabs,
+          responseStreamsByTab,
+        }) => {
+          if (activeTabIndex === index) {
+            actions.stop();
+          }
+          const updated = {
+            tabs: tabs.filter((_tab, i) => index !== i),
+            activeTabIndex:
+              index > activeTabIndex
+                ? activeTabIndex
+                : Math.max(activeTabIndex - 1, 0),
+          };
+          actions.storeTabs(updated);
+          const operationFacts = setEditorValues(
+            updated.tabs[updated.activeTabIndex]!,
+          );
+          const tabId = tabs[index]!.id;
+          responsesByTab.delete(tabId);
+          onTabChange?.(updated);
+          if (!responseStreamsByTab.has(tabId)) {
+            return { ...updated, ...operationFacts };
+          }
+          const streams = new Map(responseStreamsByTab);
+          streams.delete(tabId);
+          return {
+            ...updated,
+            ...operationFacts,
+            responseStreamsByTab: streams,
+          };
+        },
+      );
     },
     updateActiveTabValues(partialTab) {
       set(({ activeTabIndex, tabs, onTabChange, actions }) => {
@@ -751,6 +775,7 @@ export const createEditorSlice: CreateEditorSlice = initial => (set, get) => {
   };
   return {
     ...initial,
+    responseStreamsByTab: new Map(),
     saveHandlers: new Set(),
     savingTabIds: new Set(),
     saveError: null,

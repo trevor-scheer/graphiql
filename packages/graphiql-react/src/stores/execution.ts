@@ -34,9 +34,29 @@ import { STORAGE_KEY } from '../constants';
 import { resolveActiveOperation } from '../utility/active-operation';
 import type { SlicesWithActions, MonacoEditor } from '../types';
 
-export type ResponseView = 'json' | 'table';
+type StoredResponseView = 'json' | 'table';
 
-const RESPONSE_VIEWS: readonly ResponseView[] = ['json', 'table'];
+export type ResponseView = StoredResponseView | 'stream';
+
+const RESPONSE_VIEWS: readonly StoredResponseView[] = ['json', 'table'];
+const MAX_STREAM_ENTRIES = 100;
+const MAX_STREAM_BYTES = 1024 * 1024;
+
+interface ResponseStreamEntry {
+  sequence: number;
+  elapsedMs: number;
+  json: string;
+  bytes: number;
+  hasErrors: boolean;
+}
+
+export interface ResponseStreamTimeline {
+  runId: number;
+  entries: readonly ResponseStreamEntry[];
+  bytes: number;
+  dropped: number;
+  error?: string;
+}
 
 const byteLength = (value: string): number =>
   typeof TextEncoder === 'undefined'
@@ -76,9 +96,10 @@ function buildErrorResponse(
   };
 }
 
-export function isResponseView(value: unknown): value is ResponseView {
+export function isResponseView(value: unknown): value is StoredResponseView {
   return (
-    typeof value === 'string' && RESPONSE_VIEWS.includes(value as ResponseView)
+    typeof value === 'string' &&
+    RESPONSE_VIEWS.includes(value as StoredResponseView)
   );
 }
 
@@ -117,8 +138,7 @@ export interface ExecutionSlice {
 
   /**
    * Whether the user has dismissed the upgrade-to-`transport` banner in the
-   * response pane. Persisted to storage; honored by the response pane to
-   * decide whether to render any header at all in the `fetcher` path.
+   * response pane. Persisted to storage.
    * @default false
    */
   transportUpgradeBannerDismissed: boolean;
@@ -321,7 +341,9 @@ export const createExecutionSlice: CreateExecutionSlice =
       actions: {
         setResponseView(view: ResponseView) {
           const { storage } = get();
-          storage.set(STORAGE_KEY.responseView, view);
+          if (view !== 'stream') {
+            storage.set(STORAGE_KEY.responseView, view);
+          }
           set({ responseView: view });
         },
         dismissTransportUpgradeBanner() {
@@ -330,19 +352,19 @@ export const createExecutionSlice: CreateExecutionSlice =
           set({ transportUpgradeBannerDismissed: true });
         },
         stop() {
-          set(({ subscription, abortController, queryId }) => {
-            subscription?.unsubscribe();
-            abortController?.abort();
-            return {
-              isFetching: false,
-              subscription: null,
-              abortController: null,
-              // Invalidate any response still on its way from a transport
-              // that ignores the abort signal — `handleResponse` drops
-              // results whose queryId is stale.
-              queryId: queryId + 1,
-            };
+          const { subscription, abortController, queryId } = get();
+          set({
+            isFetching: false,
+            subscription: null,
+            abortController: null,
+            // Teardown can itself trigger callbacks from the canceled run.
+            queryId: queryId + 1,
           });
+          try {
+            subscription?.unsubscribe();
+          } finally {
+            abortController?.abort();
+          }
         },
         async run() {
           const {
@@ -362,9 +384,11 @@ export const createExecutionSlice: CreateExecutionSlice =
             fetcher,
             transport,
           } = get();
-          if (!queryEditor || !responseEditor) {
+          const activeTab = tabs[activeTabIndex];
+          if (!queryEditor || !responseEditor || !activeTab) {
             return;
           }
+          const tabId = activeTab.id;
           // If there's an active subscription, unsubscribe it and return
           if (subscription) {
             actions.stop();
@@ -375,9 +399,8 @@ export const createExecutionSlice: CreateExecutionSlice =
           // may still be waiting for the editor debounce.
           const displayedQuery = queryEditor.getValue();
           let query = getAutoCompleteLeafs() || displayedQuery;
-          const activeTab = tabs[activeTabIndex];
           const previousSelection =
-            activeTab?.query === displayedQuery
+            activeTab.query === displayedQuery
               ? (activeTab.operationName ?? undefined)
               : operationName;
           const facts = getOperationFacts(schema, query, {
@@ -429,7 +452,14 @@ export const createExecutionSlice: CreateExecutionSlice =
           }
 
           const newQueryId = queryId + 1;
-          set({ queryId: newQueryId });
+          set(({ responseStreamsByTab }) => {
+            if (!responseStreamsByTab.has(tabId)) {
+              return { queryId: newQueryId };
+            }
+            const streams = new Map(responseStreamsByTab);
+            streams.delete(tabId);
+            return { queryId: newQueryId, responseStreamsByTab: streams };
+          });
 
           let variables: Record<string, unknown> | undefined;
           try {
@@ -454,22 +484,59 @@ export const createExecutionSlice: CreateExecutionSlice =
           }
 
           setResponse('');
+          const executingOperation = resolveActiveOperation(
+            facts?.operations,
+            selectedOperationName,
+          );
           set({
             isFetching: true,
-            executingOperation: resolveActiveOperation(
-              facts?.operations,
-              selectedOperationName,
-            ),
+            executingOperation,
           });
           const fetchStartMs = Date.now();
+          const streamStartMs = performance.now();
+          let timeline: ResponseStreamTimeline | undefined;
+          let isStreamingSource = false;
           // Populated for the `transport` path; read from the `catch` block
           // to tell a user-initiated `stop()` apart from a genuine request
           // failure.
           let controller: AbortController | undefined;
+
+          function streamUpdate() {
+            if (!timeline) {
+              return {};
+            }
+            return {
+              responseStreamsByTab: new Map(get().responseStreamsByTab).set(
+                tabId,
+                timeline,
+              ),
+            };
+          }
+
+          function handleError(error: unknown) {
+            if (controller?.signal.aborted || newQueryId !== get().queryId) {
+              return;
+            }
+            const errorText = formatError(error);
+            if (timeline) {
+              const message =
+                error instanceof Error ? error.message : errorText;
+              timeline = { ...timeline, error: message.slice(0, 1024) };
+            }
+            set({
+              ...streamUpdate(),
+              isFetching: false,
+              lastResponse: buildErrorResponse(errorText, fetchStartMs),
+              subscription: null,
+              abortController: null,
+            });
+            setResponse(errorText);
+          }
+
           try {
             const fullResponse: ExecutionResult = {};
             const handleResponse = (
-              result: ExecutionResult,
+              result: ExecutionResult | IncrementalResult[],
               envelope?: TransportResponse,
             ) => {
               // A different query was dispatched in the meantime, so don't
@@ -478,19 +545,31 @@ export const createExecutionSlice: CreateExecutionSlice =
                 return;
               }
 
-              let maybeMultipart = Array.isArray(result) ? result : false;
+              const multipart =
+                Array.isArray(result) || isIncrementalPayload(result);
+              const parts = Array.isArray(result) ? result : [result];
               if (
-                !maybeMultipart &&
-                typeof result === 'object' &&
-                'hasNext' in result
+                timeline ||
+                multipart ||
+                (isStreamingSource &&
+                  executingOperation?.operation === 'subscription')
               ) {
-                maybeMultipart = [result];
+                timeline = appendStreamPayloads(
+                  timeline ?? {
+                    runId: newQueryId,
+                    entries: [],
+                    bytes: 0,
+                    dropped: 0,
+                  },
+                  parts,
+                  performance.now() - streamStartMs,
+                );
               }
 
               let formattedBody: string;
               let mergedBody: ExecutionResult;
-              if (maybeMultipart) {
-                for (const part of maybeMultipart) {
+              if (multipart) {
+                for (const part of parts) {
                   mergeIncrementalResult(fullResponse, part);
                 }
                 mergedBody = fullResponse;
@@ -501,6 +580,7 @@ export const createExecutionSlice: CreateExecutionSlice =
               }
 
               set({
+                ...streamUpdate(),
                 isFetching: false,
                 lastResponse:
                   envelope ??
@@ -528,6 +608,7 @@ export const createExecutionSlice: CreateExecutionSlice =
               });
 
               if (isAsyncIterable(result)) {
+                isStreamingSource = true;
                 // Capture the iterator once so `unsubscribe` disposes the
                 // iterator actually driving the loop —
                 // `result[Symbol.asyncIterator]()` mints a fresh, independent
@@ -545,7 +626,7 @@ export const createExecutionSlice: CreateExecutionSlice =
                 };
                 set({ subscription: newSubscription });
                 for await (const tr of { [Symbol.asyncIterator]: () => it }) {
-                  handleResponse(tr.body as ExecutionResult, tr);
+                  handleResponse(tr.body, tr);
                 }
                 if (newQueryId === get().queryId) {
                   set({
@@ -556,7 +637,7 @@ export const createExecutionSlice: CreateExecutionSlice =
                 }
               } else {
                 const tr = await result;
-                handleResponse(tr.body as ExecutionResult, tr);
+                handleResponse(tr.body, tr);
                 if (newQueryId === get().queryId) {
                   set({ abortController: null });
                 }
@@ -572,33 +653,40 @@ export const createExecutionSlice: CreateExecutionSlice =
                 return;
               }
               if (isObservable(value)) {
-                // If the fetcher returned an Observable, then subscribe to it, calling
-                // the callback on each next value and handling both errors and the
-                // completion of the Observable.
-                const newSubscription = value.subscribe({
+                isStreamingSource = true;
+                let finished = false;
+                let observableSubscription: Unsubscribable | undefined;
+                observableSubscription = value.subscribe({
                   next(result) {
-                    handleResponse(result);
-                  },
-                  error(error: Error) {
-                    if (newQueryId !== get().queryId) {
+                    if (finished) {
                       return;
                     }
-                    const errorText = formatError(error);
-                    set({
-                      isFetching: false,
-                      lastResponse: buildErrorResponse(errorText, fetchStartMs),
-                      subscription: null,
-                    });
-                    setResponse(errorText);
+                    try {
+                      handleResponse(result);
+                    } catch (error) {
+                      finished = true;
+                      handleError(error);
+                      observableSubscription?.unsubscribe();
+                    }
+                  },
+                  error(error: unknown) {
+                    finished = true;
+                    handleError(error);
                   },
                   complete() {
+                    finished = true;
                     if (newQueryId === get().queryId) {
                       set({ isFetching: false, subscription: null });
                     }
                   },
                 });
-                set({ subscription: newSubscription });
+                if (finished || newQueryId !== get().queryId) {
+                  observableSubscription.unsubscribe();
+                } else {
+                  set({ subscription: observableSubscription });
+                }
               } else if (isAsyncIterable(value)) {
+                isStreamingSource = true;
                 // Same iterator capture + one-shot iterable as the
                 // `transport` path above.
                 const it = value[Symbol.asyncIterator]();
@@ -623,21 +711,7 @@ export const createExecutionSlice: CreateExecutionSlice =
               );
             }
           } catch (error) {
-            // Stay silent when this run no longer owns the UI state: a
-            // user-initiated `stop()` (which aborts `controller` and bumps
-            // `queryId`) or a newer run has taken over. Only a genuine
-            // failure of the current run may surface an error.
-            if (controller?.signal.aborted || newQueryId !== get().queryId) {
-              return;
-            }
-            const errorText = formatError(error);
-            set({
-              isFetching: false,
-              lastResponse: buildErrorResponse(errorText, fetchStartMs),
-              subscription: null,
-              abortController: null,
-            });
-            setResponse(errorText);
+            handleError(error);
           }
         },
       },
@@ -660,6 +734,60 @@ interface IncrementalResult {
   }>;
   id?: string;
   subPath?: ReadonlyArray<string | number>;
+}
+
+function isIncrementalPayload(payload: IncrementalResult): boolean {
+  return (
+    typeof payload?.hasNext === 'boolean' ||
+    Array.isArray(payload?.path) ||
+    Array.isArray(payload?.incremental) ||
+    Array.isArray(payload?.pending) ||
+    Array.isArray(payload?.completed)
+  );
+}
+
+function hasPayloadErrors(payload: IncrementalResult): boolean {
+  return Boolean(
+    payload.errors?.length ||
+    payload.incremental?.some(hasPayloadErrors) ||
+    payload.completed?.some(result => result.errors?.length),
+  );
+}
+
+function appendStreamPayloads(
+  timeline: ResponseStreamTimeline,
+  payloads: readonly IncrementalResult[],
+  elapsedMs: number,
+): ResponseStreamTimeline {
+  const entries = [...timeline.entries];
+  let { bytes, dropped } = timeline;
+  let sequence = entries.length + dropped;
+  for (const payload of payloads) {
+    sequence++;
+    // Serializing now keeps later merges from changing the original payload.
+    const json = formatResult(payload);
+    const size = byteLength(json);
+    if (size > MAX_STREAM_BYTES) {
+      dropped++;
+      continue;
+    }
+    while (
+      entries.length >= MAX_STREAM_ENTRIES ||
+      bytes + size > MAX_STREAM_BYTES
+    ) {
+      bytes -= entries.shift()!.bytes;
+      dropped++;
+    }
+    entries.push({
+      sequence,
+      elapsedMs,
+      json,
+      bytes: size,
+      hasErrors: hasPayloadErrors(payload),
+    });
+    bytes += size;
+  }
+  return { ...timeline, entries, bytes, dropped };
 }
 
 const pathsMap = new WeakMap<
