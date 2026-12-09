@@ -67,7 +67,11 @@ export default defineConfig(({ mode }) => {
     optimizeDeps: {
       entries: ['src/e2e.ts'],
     },
-    resolve: { alias: aliases },
+    resolve: {
+      alias: aliases,
+      // Use the app's React for workspace packages and the compiler runtime.
+      dedupe: ['react', 'react-dom'],
+    },
     server: {
       open: false,
       proxy: {
