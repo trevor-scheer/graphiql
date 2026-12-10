@@ -39,6 +39,7 @@ export type ResponseView = 'json' | 'table';
 const RESPONSE_VIEWS: readonly ResponseView[] = ['json', 'table'];
 const MAX_STREAM_ENTRIES = 100;
 const MAX_STREAM_BYTES = 1024 * 1024;
+const MAX_STREAM_CHANGE_BYTES = 1024 * 1024;
 
 interface ResponseStreamEntry {
   sequence: number;
@@ -46,6 +47,7 @@ interface ResponseStreamEntry {
   json: string;
   bytes: number;
   hasErrors: boolean;
+  change?: { before: string; after: string; bytes: number };
 }
 
 export interface ResponseStreamTimeline {
@@ -53,6 +55,7 @@ export interface ResponseStreamTimeline {
   kind: 'incremental' | 'subscription';
   entries: readonly ResponseStreamEntry[];
   bytes: number;
+  changeBytes: number;
   dropped: number;
   error?: string;
 }
@@ -533,6 +536,7 @@ export const createExecutionSlice: CreateExecutionSlice =
 
           try {
             const fullResponse: ExecutionResult = {};
+            let mergedJson = '';
             const handleResponse = (
               result: ExecutionResult | IncrementalResult[],
               envelope?: TransportResponse,
@@ -557,6 +561,7 @@ export const createExecutionSlice: CreateExecutionSlice =
                     kind: isSubscription ? 'subscription' : 'incremental',
                     entries: [],
                     bytes: 0,
+                    changeBytes: 0,
                     dropped: 0,
                   },
                   parts,
@@ -567,14 +572,57 @@ export const createExecutionSlice: CreateExecutionSlice =
               let formattedBody: string;
               let mergedBody: ExecutionResult;
               if (multipart) {
-                for (const part of parts) {
+                const sequences =
+                  timeline?.kind === 'incremental'
+                    ? new Set(timeline.entries.map(entry => entry.sequence))
+                    : undefined;
+                const latestSequence = timeline
+                  ? timeline.entries.length + timeline.dropped
+                  : 0;
+                let before: string | undefined = mergedJson;
+                let after: string | undefined;
+                for (const [index, part] of parts.entries()) {
                   mergeIncrementalResult(fullResponse, part);
+                  const sequence = latestSequence - parts.length + index + 1;
+                  // Only serialize intermediate results needed by a retained
+                  // payload or by the payload that follows it.
+                  after =
+                    sequences?.has(sequence) || sequences?.has(sequence + 1)
+                      ? formatResult(fullResponse)
+                      : undefined;
+                  if (
+                    before !== undefined &&
+                    after !== undefined &&
+                    timeline &&
+                    sequences?.has(sequence)
+                  ) {
+                    timeline = retainStreamChange(
+                      timeline,
+                      sequence,
+                      before,
+                      after,
+                    );
+                  }
+                  before = after;
                 }
                 mergedBody = fullResponse;
-                formattedBody = formatResult(fullResponse);
+                formattedBody = after ?? formatResult(fullResponse);
+                mergedJson = formattedBody;
               } else {
                 mergedBody = result;
                 formattedBody = formatResult(result);
+                if (timeline?.kind === 'incremental') {
+                  const sequence = timeline.entries.length + timeline.dropped;
+                  if (timeline.entries.at(-1)?.sequence === sequence) {
+                    timeline = retainStreamChange(
+                      timeline,
+                      sequence,
+                      mergedJson,
+                      formattedBody,
+                    );
+                  }
+                  mergedJson = formattedBody;
+                }
               }
 
               set({
@@ -758,7 +806,7 @@ function appendStreamPayloads(
   elapsedMs: number,
 ): ResponseStreamTimeline {
   const entries = [...timeline.entries];
-  let { bytes, dropped } = timeline;
+  let { bytes, changeBytes, dropped } = timeline;
   let sequence = entries.length + dropped;
   for (const payload of payloads) {
     sequence++;
@@ -773,7 +821,9 @@ function appendStreamPayloads(
       entries.length >= MAX_STREAM_ENTRIES ||
       bytes + size > MAX_STREAM_BYTES
     ) {
-      bytes -= entries.shift()!.bytes;
+      const removed = entries.shift()!;
+      bytes -= removed.bytes;
+      changeBytes -= removed.change?.bytes ?? 0;
       dropped++;
     }
     entries.push({
@@ -785,7 +835,37 @@ function appendStreamPayloads(
     });
     bytes += size;
   }
-  return { ...timeline, entries, bytes, dropped };
+  return { ...timeline, entries, bytes, changeBytes, dropped };
+}
+
+function retainStreamChange(
+  timeline: ResponseStreamTimeline,
+  sequence: number,
+  before: string,
+  after: string,
+): ResponseStreamTimeline {
+  if (before.length + after.length > MAX_STREAM_CHANGE_BYTES) {
+    return timeline;
+  }
+  const bytes = byteLength(before) + byteLength(after);
+  if (bytes > MAX_STREAM_CHANGE_BYTES) {
+    return timeline;
+  }
+  // Drop historical comparisons independently so the raw payloads stay usable.
+  const entries = timeline.entries.slice();
+  const index = entries.findIndex(entry => entry.sequence === sequence);
+  let changeBytes = timeline.changeBytes + bytes;
+  for (const [i, entry] of entries.entries()) {
+    if (changeBytes <= MAX_STREAM_CHANGE_BYTES) {
+      break;
+    }
+    if (entry.change) {
+      changeBytes -= entry.change.bytes;
+      entries[i] = { ...entry, change: undefined };
+    }
+  }
+  entries[index] = { ...entries[index]!, change: { before, after, bytes } };
+  return { ...timeline, entries, changeBytes };
 }
 
 const pathsMap = new WeakMap<

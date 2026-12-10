@@ -461,6 +461,19 @@ describe('response streams', () => {
     ]);
     expect(entries[0]!.elapsedMs).toBeGreaterThanOrEqual(0);
     expect(entries[1]!.elapsedMs).toBe(entries[0]!.elapsedMs);
+    expect(entries.map(entry => JSON.parse(entry.change!.after))).toEqual([
+      { data: { letters: ['a'] } },
+      { data: { letters: ['a', 'b'] } },
+      {
+        data: { letters: ['a', 'b'] },
+        errors: [{ message: 'An item failed' }],
+      },
+    ]);
+    expect(entries.map(entry => entry.change?.before)).toEqual([
+      '',
+      entries[0]!.change?.after,
+      entries[1]!.change?.after,
+    ]);
     expect(JSON.parse(responseEditor.setValue.mock.lastCall![0])).toEqual({
       data: { letters: ['a', 'b'] },
       errors: [{ message: 'An item failed' }],
@@ -491,6 +504,41 @@ describe('response streams', () => {
     });
   });
 
+  it('bounds historical comparisons independently of the raw payloads', async () => {
+    const large = '🦉'.repeat(100_000);
+    const { store } = makeRunnableStore({
+      async *fetcher() {
+        yield { data: { large }, hasNext: true };
+        yield {
+          incremental: [{ path: [], data: { first: 1 } }],
+          hasNext: true,
+        };
+        yield {
+          incremental: [{ path: [], data: { second: 2 } }],
+          hasNext: false,
+        };
+      },
+    });
+    await store.getState().actions.run();
+
+    const { responseStreamsByTab, tabs } = store.getState();
+    const timeline = responseStreamsByTab.get(tabs[0]!.id)!;
+    expect(timeline.dropped).toBe(0);
+    expect(timeline.changeBytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(timeline.entries.map(entry => Boolean(entry.change))).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    const lastChange = timeline.entries[2]!.change!;
+    expect(JSON.parse(lastChange.before)).toEqual({
+      data: { large, first: 1 },
+    });
+    expect(JSON.parse(lastChange.after)).toEqual({
+      data: { large, first: 1, second: 2 },
+    });
+  });
+
   it('keeps Observable events with their tabs and ignores emissions during Stop', async () => {
     const late = { data: { tick: 'late' } };
     const unsubscribe = vi.fn();
@@ -515,6 +563,7 @@ describe('response streams', () => {
     expect(store.getState().subscription).toBeNull();
     const retained = store.getState().responseStreamsByTab.get(firstTab)!;
     expect(retained.kind).toBe('subscription');
+    expect(retained.entries.every(entry => !entry.change)).toBe(true);
     expect(retained.entries.map(entry => JSON.parse(entry.json))).toEqual([
       { data: { tick: 'first' } },
       { data: { tick: 'second' } },
