@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import type { ResponseStreamTimeline } from '../../../stores/execution';
+import {
+  ResponsePayloadDetail,
+  type ResponsePayloadMode,
+} from './response-payload-detail';
 import './index.css';
 
 type ResponseStreamEntry = ResponseStreamTimeline['entries'][number];
@@ -8,6 +12,8 @@ type ResponseJsonViewProps = {
   hidden: boolean;
   stream: ResponseStreamTimeline | undefined;
   selectedEntry: ResponseStreamEntry | undefined;
+  payloadMode: ResponsePayloadMode;
+  onPayloadModeChange: (mode: ResponsePayloadMode) => void;
   onSelect: (sequence?: number) => void;
   children: ReactNode;
 };
@@ -16,18 +22,17 @@ export function ResponseJsonView({
   hidden,
   stream,
   selectedEntry,
+  payloadMode,
+  onPayloadModeChange,
   onSelect,
   children,
 }: ResponseJsonViewProps) {
   const name = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLLabelElement>(null);
-  const jsonRef = useRef<HTMLPreElement>(null);
   useEffect(() => {
-    const json = jsonRef.current;
-    if (json) {
-      json.scrollTop = 0;
-      json.scrollLeft = 0;
+    if (hidden) {
+      return;
     }
     const list = listRef.current;
     const selected = selectedRef.current;
@@ -40,7 +45,7 @@ export function ResponseJsonView({
         Math.max(list.scrollTop, bottom - list.clientHeight),
       );
     }
-  }, [selectedEntry]);
+  }, [selectedEntry, hidden]);
 
   return (
     <div className="graphiql-response-json" hidden={hidden}>
@@ -111,15 +116,11 @@ export function ResponseJsonView({
         )}
         {children}
         {selectedEntry && (
-          <pre
-            ref={jsonRef}
-            className="graphiql-response-stream-json"
-            role="region"
-            aria-label={`Payload ${selectedEntry.sequence} JSON`}
-            tabIndex={0}
-          >
-            <code>{selectedEntry.json}</code>
-          </pre>
+          <ResponsePayloadDetail
+            entry={selectedEntry}
+            mode={payloadMode}
+            onModeChange={onPayloadModeChange}
+          />
         )}
       </div>
     </div>

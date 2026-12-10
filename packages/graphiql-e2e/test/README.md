@@ -40,7 +40,9 @@ query IncrementalDemo {
 }
 ```
 
-Select the first payload to see the initial data and pending IDs. Later entries show subsequent items and the deferred field. Select **Merged result** to see the combined response.
+Select the first payload to see the initial data and pending IDs in the response editor. Later entries show subsequent items and the deferred field.
+
+Select a later payload, then select **Changes** to compare the merged response immediately before and after that payload. Select **Payload** to return to its original JSON, or **Merged result** to see the current combined response.
 
 ## Inspect subscription events
 

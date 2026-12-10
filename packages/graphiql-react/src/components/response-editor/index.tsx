@@ -74,17 +74,23 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
     runId: number;
     sequence: number;
   }>();
+  const [changesRunId, setChangesRunId] = useState<number>();
   const ref = useRef<HTMLDivElement>(null!);
   const isJson = responseView === 'json';
   const selectedStreamEntry =
-    isJson && selection && responseStream?.runId === selection.runId
+    selection && responseStream?.runId === selection.runId
       ? responseStream.entries.find(
           entry => entry.sequence === selection.sequence,
         )
       : undefined;
+  const selectedChange =
+    selection?.runId === changesRunId ? selectedStreamEntry?.change : undefined;
 
   async function handleCopy() {
-    const value = selectedStreamEntry?.json ?? responseEditor?.getValue();
+    const value =
+      (isJson
+        ? (selectedChange?.after ?? selectedStreamEntry?.json)
+        : undefined) ?? responseEditor?.getValue();
     if (value) {
       await navigator.clipboard.writeText(value);
     }
@@ -224,8 +230,14 @@ export const ResponseEditor: FC<ResponseEditorProps> = ({
         )}
         <ResponseJsonView
           hidden={!isJson}
-          stream={isJson ? responseStream : undefined}
+          stream={responseStream}
           selectedEntry={selectedStreamEntry}
+          payloadMode={selectedChange ? 'changes' : 'payload'}
+          onPayloadModeChange={mode =>
+            setChangesRunId(
+              mode === 'changes' ? responseStream?.runId : undefined,
+            )
+          }
           onSelect={sequence =>
             setSelection(
               responseStream && sequence !== undefined

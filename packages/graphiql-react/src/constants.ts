@@ -132,6 +132,9 @@ export const URI_NAME = {
   variables: 'variables.json',
   requestHeaders: 'request-headers.json',
   response: 'response.json',
+  responsePayload: 'response-payload.json',
+  responseBefore: 'response-before.json',
+  responseAfter: 'response-after.json',
 } as const;
 
 // set these early on so that initial variables with comments don't flash an error
