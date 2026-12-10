@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import { KEY_BINDINGS, URI_NAME } from '../../../constants';
 import { useMonaco } from '../../../stores';
@@ -28,6 +28,55 @@ const editorOptions: Monaco.editor.IEditorOptions = {
   wordWrap: 'on',
   contextmenu: false,
 };
+
+function getInsertionDecorations(
+  changes: Monaco.editor.ILineChange[] | null,
+  model: Monaco.editor.ITextModel,
+): Monaco.editor.IModelDeltaDecoration[] | undefined {
+  if (!changes?.length) {
+    return;
+  }
+  const options = {
+    description: 'Inserted response text',
+    inlineClassName: 'graphiql-response-stream-insert',
+  };
+  const decorations: Monaco.editor.IModelDeltaDecoration[] = [];
+  for (const change of changes) {
+    if (change.originalEndLineNumber === 0) {
+      decorations.push({
+        range: {
+          startLineNumber: change.modifiedStartLineNumber,
+          startColumn: 1,
+          endLineNumber: change.modifiedEndLineNumber,
+          endColumn: model.getLineMaxColumn(change.modifiedEndLineNumber),
+        },
+        options,
+      });
+      continue;
+    }
+    if (!change.charChanges?.length) {
+      return;
+    }
+    for (const range of change.charChanges) {
+      if (
+        range.originalStartLineNumber !== range.originalEndLineNumber ||
+        range.originalStartColumn !== range.originalEndColumn
+      ) {
+        return;
+      }
+      decorations.push({
+        range: {
+          startLineNumber: range.modifiedStartLineNumber,
+          startColumn: range.modifiedStartColumn,
+          endLineNumber: range.modifiedEndLineNumber,
+          endColumn: range.modifiedEndColumn,
+        },
+        options,
+      });
+    }
+  }
+  return decorations;
+}
 
 function PayloadEditor({
   hidden,
@@ -98,7 +147,11 @@ function PayloadDiff({
   const uriInstanceId = useGraphiQL(state => state.uriInstanceId);
   const { run } = useGraphiQLActions();
   const containerRef = useRef<HTMLDivElement>(null!);
+  const insertionRef = useRef<HTMLDivElement>(null!);
   const editorRef = useRef<Monaco.editor.IStandaloneDiffEditor>(null);
+  const insertionEditorRef = useRef<Monaco.editor.IStandaloneCodeEditor>(null);
+  const [insertionSequence, setInsertionSequence] = useState<number>();
+  const showInsertions = insertionSequence === sequence;
 
   useEffect(() => {
     if (!monaco) {
@@ -122,47 +175,81 @@ function PayloadDiff({
     });
     editor.setModel({ original, modified });
     editorRef.current = editor;
+    const insertionEditor = createEditor(insertionRef, {
+      ...editorOptions,
+      model: modified,
+    });
+    insertionEditorRef.current = insertionEditor;
     const dispose = cleanupDisposables([
       editor.getModifiedEditor().addAction({ ...KEY_BINDINGS.runQuery, run }),
+      insertionEditor.addAction({ ...KEY_BINDINGS.runQuery, run }),
+      insertionEditor,
       editor,
       original,
       modified,
     ]);
     return () => {
       editorRef.current = null;
+      insertionEditorRef.current = null;
       dispose();
     };
   }, [monaco, uriInstanceId, run]);
 
   useEffect(() => {
     const editor = editorRef.current;
-    if (editor) {
-      const original = editor.getOriginalEditor();
-      const modified = editor.getModifiedEditor();
-      original.setValue(before);
-      modified.setValue(after);
-      const labels: Monaco.editor.IDiffEditorConstructionOptions = {
-        originalAriaLabel: `Payload ${sequence} previous result`,
-        modifiedAriaLabel: `Payload ${sequence} updated result`,
-      };
-      editor.updateOptions(labels);
-      modified.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+    const insertionEditor = insertionEditorRef.current;
+    const model = insertionEditor?.getModel();
+    if (!editor || !insertionEditor || !model) {
+      return;
     }
+    const original = editor.getOriginalEditor();
+    const modified = editor.getModifiedEditor();
+    const decorations = insertionEditor.createDecorationsCollection();
+    const onDiff = editor.onDidUpdateDiff(() => {
+      // Inline Monaco renders a replaced line even when its character ranges
+      // contain only an insertion, such as a comma followed by a new field.
+      const insertions = getInsertionDecorations(
+        editor.getLineChanges(),
+        model,
+      );
+      decorations.set(insertions ?? []);
+      setInsertionSequence(insertions ? sequence : undefined);
+    });
+    original.setValue(before);
+    modified.setValue(after);
+    const updatedLabel = `Payload ${sequence} updated result`;
+    const labels: Monaco.editor.IDiffEditorConstructionOptions = {
+      originalAriaLabel: `Payload ${sequence} previous result`,
+      modifiedAriaLabel: updatedLabel,
+    };
+    editor.updateOptions(labels);
+    insertionEditor.updateOptions({ ariaLabel: updatedLabel });
+    modified.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+    insertionEditor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+    return () => {
+      onDiff.dispose();
+      decorations.clear();
+    };
   }, [monaco, uriInstanceId, run, sequence, before, after]);
 
   return (
     <div
-      ref={containerRef}
       className="graphiql-response-stream-diff"
       role="region"
       aria-label={`Payload ${sequence} changes`}
       tabIndex={0}
       onKeyDown={event =>
-        onEditorContainerKeyDown(event, () =>
-          editorRef.current?.getModifiedEditor().focus(),
-        )
+        onEditorContainerKeyDown(event, () => {
+          const editor = showInsertions
+            ? insertionEditorRef.current
+            : editorRef.current?.getModifiedEditor();
+          editor?.focus();
+        })
       }
-    />
+    >
+      <div ref={containerRef} hidden={showInsertions} />
+      <div ref={insertionRef} hidden={!showInsertions} />
+    </div>
   );
 }
 

@@ -118,6 +118,18 @@
   margin: var(--px-16);
 }
 
+.graphiql-response-stream-diff > div {
+  position: absolute;
+  inset: 0;
+}
+
+.graphiql-response-stream-insert {
+  background-color: var(
+    --vscode-diffEditor-insertedTextBackground,
+    oklch(var(--accent-green) / 0.22)
+  );
+}
+
 .graphiql-response-stream-error,
 .graphiql-response-stream-dropped {
   margin: 0;
