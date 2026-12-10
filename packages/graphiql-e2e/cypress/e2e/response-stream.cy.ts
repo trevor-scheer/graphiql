@@ -110,9 +110,7 @@ describe('Streaming payloads in the JSON response view', () => {
     assertPayload(patch);
 
     payloadView('Changes').click();
-    cy.get('.graphiql-response-stream-diff .monaco-diff-editor')
-      .should('be.visible')
-      .and('not.have.class', 'side-by-side');
+    cy.get('.graphiql-response-stream-diff').should('be.visible');
     cy.window().should(win => {
       const diff = win.__MONACO.editor
         .getDiffEditors()
@@ -132,6 +130,18 @@ describe('Streaming payloads in the JSON response view', () => {
       );
       expect(diff?.getLineChanges()).to.have.length.greaterThan(0);
     });
+    cy.contains(
+      '.graphiql-response-stream-diff .view-line:visible',
+      'deferredString',
+    ).should('be.visible');
+    cy.contains(
+      '.graphiql-response-stream-diff .line-delete-selectable:visible',
+      'normalString',
+    ).should('not.exist');
+    cy.contains(
+      '.graphiql-response-stream-diff .graphiql-response-stream-insert',
+      'deferredString',
+    ).should('be.visible');
     payloadView('Payload').click();
     assertPayload(patch);
 
